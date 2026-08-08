@@ -92,6 +92,7 @@ main{flex:1;position:relative;min-height:0}
 .b.s{background:var(--danger);color:#fff}
 .b.n{background:var(--accent-soft);color:var(--accent)}
 .b.pm{background:var(--bg);border:1px solid var(--line);color:var(--ink2)}
+.b.tg{background:transparent;border:1px dashed var(--line);color:var(--ink2);font-weight:500}
 .cm{font-size:12.5px;color:var(--ink2);margin-top:7px;display:flex;flex-direction:column;gap:2px}
 .cm .dist{color:var(--accent);font-weight:600}
 .chl{margin:8px 0 0;font-size:13px;color:var(--ink);line-height:1.55;
@@ -274,8 +275,9 @@ main{flex:1;position:relative;min-height:0}
 var D = window.EXPO_DATA || {items:[],types:[],cities:[]};
 var ITEMS = [];
 var TYPE_COLOR = {'展覽':'#6366f1','音樂':'#0ea5e9','戲劇':'#e11d48','舞蹈':'#a855f7',
-                  '親子':'#16a34a','市集':'#f59e0b','商業展':'#0d9488'};
-var VENUE_TYPES = ['美術館','博物館','展覽館','會展中心','音樂廳','劇場','文創園區'];
+                  '親子':'#16a34a','市集':'#f59e0b','商業展':'#0d9488','常設館':'#78716c'};
+var VENUE_TYPES = ['美術館','博物館','歷史館','科學館','水族館','動物園','植物園',
+                   '展覽館','會展中心','音樂廳','劇場','文創園區'];
 var REGIONS = [
   ['北',['台北市','新北市','基隆市','桃園市','新竹市','新竹縣','宜蘭縣']],
   ['中',['台中市','苗栗縣','彰化縣','南投縣','雲林縣']],
@@ -302,7 +304,7 @@ function precompute(){
   ITEMS.forEach(function(it,i){
     it._i = i;
     it._s = norm([it.title,it.venue,it.city,it.org,it.address,it.desc,it.type,it.venueType,
-                  (it.highlights||[]).join(' ')].join(' '));
+                  it.kw,(it.highlights||[]).join(' ')].join(' '));
     it._left = daysTo(it.end);
     it._st = daysTo(it.start);
     it._d = null;
@@ -319,8 +321,9 @@ function weekendRange(){
 }
 
 /* ==================== 狀態 ==================== */
-var S = {q:'', types:{}, venues:{}, cities:{}, when:'', free:false, pick:false, link:false,
-         radius:0, sort:'smart'};
+var TAGS = ['室內雨天','適合小孩','大眾運輸可達'];   // 免費另有獨立開關，不重複列
+var S = {q:'', types:{}, venues:{}, cities:{}, tags:{}, when:'', free:false, pick:false,
+         link:false, radius:0, sort:'smart'};
 var view = [], page = 0, PAGE = 30;
 var ME = null;   // {lat,lng}
 
@@ -390,7 +393,8 @@ function countOn(o){ var n = 0; for(var k in o) if(o[k]) n++; return n; }
 function inWhen(it){
   var w = S.when; if(!w) return true;
   if(w === 'permanent') return !!it.permanent;
-  if(it.permanent) return false;
+  // 常設館全年開放，任何時間區間都成立；但「快結束／尚未開展」講的是截止日與開展日，不適用
+  if(it.permanent) return w !== 'upcoming' && w !== 'ending';
   if(w === 'upcoming') return it._st !== null && it._st > 0;
   if(w === 'ending') return it._left !== null && it._left >= 0 && it._left <= 14;
   if(w === 'weekend'){
@@ -412,6 +416,9 @@ function filtered(){
     if(S.pick && it.source !== '精選') return false;
     if(S.link && !it.url) return false;
     if(S.radius && (it._d === null || it._d > S.radius)) return false;
+    for(var t in S.tags){                       // 多選為交集：全部符合才留下
+      if(S.tags[t] && (it.tags||[]).indexOf(t) < 0) return false;
+    }
     if(!inWhen(it)) return false;
     for(var i = 0; i < terms.length; i++) if(it._s.indexOf(terms[i]) < 0) return false;
     return true;
@@ -436,7 +443,7 @@ function sortView(a){
   return a.sort(by[S.sort] || by.smart);
 }
 function activeCount(){
-  return countOn(S.types)+countOn(S.venues)+countOn(S.cities) +
+  return countOn(S.types)+countOn(S.venues)+countOn(S.cities)+countOn(S.tags) +
          (S.when?1:0)+(S.free?1:0)+(S.pick?1:0)+(S.link?1:0)+(S.radius?1:0);
 }
 
@@ -458,7 +465,9 @@ function cardHtml(it){
   var b = '<span class="b t" style="background:' + (TYPE_COLOR[it.type]||'#777') + '">' + esc(it.type) + '</span>' +
     (it.source==='精選' ? '<span class="b p">精選</span>' : '') +
     (it.venueType ? '<span class="b v">' + esc(it.venueType) + '</span>' : '') +
-    (it.free===true ? '<span class="b f">免費</span>' : '') + leftBadge(it);
+    (it.free===true ? '<span class="b f">免費</span>' : '') + leftBadge(it) +
+    (it.tags||[]).filter(function(t){ return t !== '免費'; })
+      .map(function(t){ return '<span class="b tg">' + esc(t) + '</span>'; }).join('');
   var hl = (it.highlights||[])[0] || it.desc || '';
   var dist = it._d !== null && it._d !== undefined ?
     '<span class="dist">📍 距離約 ' + fmtDist(it._d) + '</span>' : '';
@@ -688,6 +697,9 @@ function buildFilterSheet(){
     VENUE_TYPES.filter(function(v){ return venueN[v]; })
       .map(function(v){ return chip(v, venueN[v], !!S.venues[v]); }).join('') + '</div></div>';
 
+  h += '<div class="fg"><div class="fgt">主題 <em>多選為交集</em></div><div class="fchips" data-g="tag">' +
+    TAGS.map(function(t){ return chip(t, null, !!S.tags[t]); }).join('') + '</div></div>';
+
   h += '<div class="fg"><div class="fgt">時間</div><div class="fchips" data-g="when">' +
     WHENS.map(function(w){ return chip(w[1], null, S.when === w[0]); }).join('') + '</div></div>';
 
@@ -731,6 +743,7 @@ document.getElementById('fBody').addEventListener('click', function(e){
   if(g === 'type'){ var t = (D.types||Object.keys(typeN))[i]; if(S.types[t]) delete S.types[t]; else S.types[t] = true; b.classList.toggle('on'); }
   else if(g === 'venue'){ var vs = VENUE_TYPES.filter(function(v){ return venueN[v]; }); var v = vs[i];
     if(S.venues[v]) delete S.venues[v]; else S.venues[v] = true; b.classList.toggle('on'); }
+  else if(g === 'tag'){ var tg = TAGS[i]; if(S.tags[tg]) delete S.tags[tg]; else S.tags[tg] = true; b.classList.toggle('on'); }
   else if(g === 'when'){ S.when = WHENS[i][0]; all.forEach(function(x){ x.classList.remove('on'); }); b.classList.add('on'); }
   else if(g === 'radius'){
     if(!ME){ locate(function(ok){ if(ok){ S.radius = RADII[i][0]; buildFilterSheet(); } }); return; }
@@ -751,7 +764,7 @@ document.getElementById('fApply').onclick = function(){ hideSheet(); refresh(); 
 document.getElementById('fReset').onclick = function(){ resetAll(true); buildFilterSheet(); };
 
 function resetAll(keepSheet){
-  S.types = {}; S.venues = {}; S.cities = {}; S.when = ''; S.radius = 0;
+  S.types = {}; S.venues = {}; S.cities = {}; S.tags = {}; S.when = ''; S.radius = 0;
   S.free = S.pick = S.link = false; S.q = '';
   document.getElementById('q').value = ''; document.getElementById('qx').hidden = true;
   refresh();
@@ -763,10 +776,13 @@ var QUICK = [
   {k:'near',   label:'📍 附近'},
   {k:'weekend',label:'這週末'},
   {k:'ending', label:'快結束'},
+  {k:'室內雨天', label:'☔ 室內'},
+  {k:'適合小孩', label:'👶 帶小孩'},
   {k:'free',   label:'免費'},
   {k:'pick',   label:'精選'},
   {k:'展覽',   label:'展覽'},
   {k:'商業展', label:'商業展'},
+  {k:'常設館', label:'常設館'},
   {k:'音樂',   label:'音樂'},
   {k:'戲劇',   label:'戲劇'},
   {k:'親子',   label:'親子'},
@@ -779,6 +795,7 @@ function quickOn(k){
   if(k === 'ending') return S.when === 'ending';
   if(k === 'free') return S.free;
   if(k === 'pick') return S.pick;
+  if(TAGS.indexOf(k) >= 0) return !!S.tags[k];
   return !!S.types[k];
 }
 function paintQuick(){
@@ -798,7 +815,8 @@ document.getElementById('quick').addEventListener('click', function(e){
     });
     return;
   }
-  if(k === 'weekend' || k === 'ending'){ S.when = (S.when === k) ? '' : k; }
+  if(TAGS.indexOf(k) >= 0){ if(S.tags[k]) delete S.tags[k]; else S.tags[k] = true; }
+  else if(k === 'weekend' || k === 'ending'){ S.when = (S.when === k) ? '' : k; }
   else if(k === 'free'){ S.free = !S.free; }
   else if(k === 'pick'){ S.pick = !S.pick; }
   else { if(S.types[k]) delete S.types[k]; else S.types[k] = true; }

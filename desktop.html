@@ -115,6 +115,7 @@ main{flex:1;display:flex;min-height:0;max-width:1560px;width:100%;margin:0 auto;
 .badge.soon{background:#e11d48;color:#fff}
 .badge.perm{background:var(--bg);border:1px solid var(--line);color:var(--ink2)}
 .badge.new{background:var(--accent-soft);color:var(--accent);border:1px solid var(--accent)}
+.badge.tag{background:transparent;border:1px dashed var(--line);color:var(--ink2);font-weight:500}
 .meta{font-size:13px;color:var(--ink2);margin-top:8px;display:flex;flex-wrap:wrap;gap:3px 14px}
 .meta .dates{font-variant-numeric:tabular-nums}
 .hl{margin:9px 0 0;padding:0 0 0 16px;font-size:13.5px;color:var(--ink);line-height:1.62}
@@ -164,6 +165,8 @@ main{flex:1;display:flex;min-height:0;max-width:1560px;width:100%;margin:0 auto;
 @media(max-width:900px){
   .hbar{flex-wrap:wrap;padding:10px 13px;gap:9px}
   .brand{order:1}.hbtns{order:2;margin-left:auto}.searchwrap{order:3;flex:1 0 100%}
+  /* 標籤改成獨佔一行後，.frow 必須允許換行，否則 chips 會被擠成細條 */
+  .frow{flex-wrap:wrap}
   .flabel{flex-basis:100%;padding-top:0}
   main{flex-direction:column}
   #listpane{border-right:none;flex:1}
@@ -206,6 +209,7 @@ main{flex:1;display:flex;min-height:0;max-width:1560px;width:100%;margin:0 auto;
     <div class="finner">
       <div class="frow"><div class="flabel">類型</div><div class="chips" id="fType"></div></div>
       <div class="frow"><div class="flabel">場館</div><div class="chips" id="fVenue"></div></div>
+      <div class="frow"><div class="flabel">主題</div><div class="chips" id="fTag"></div></div>
       <div class="frow"><div class="flabel">時間</div><div class="chips" id="fWhen"></div></div>
       <div class="frow"><div class="flabel">縣市</div><div class="chips" id="fCity"></div></div>
       <div class="frow"><div class="flabel">其他</div><div class="chips" id="fMisc"></div>
@@ -266,8 +270,9 @@ var D = window.EXPO_DATA || {items:[],cities:[],types:[],cityCenter:{}};
 var ITEMS = D.items || [];
 
 var TYPE_COLOR = {'展覽':'#6366f1','音樂':'#0ea5e9','戲劇':'#e11d48','舞蹈':'#a855f7',
-                  '親子':'#16a34a','市集':'#f59e0b','商業展':'#0d9488'};
-var VENUE_TYPES = ['美術館','博物館','展覽館','會展中心','音樂廳','劇場','文創園區'];
+                  '親子':'#16a34a','市集':'#f59e0b','商業展':'#0d9488','常設館':'#78716c'};
+var VENUE_TYPES = ['美術館','博物館','歷史館','科學館','水族館','動物園','植物園',
+                   '展覽館','會展中心','音樂廳','劇場','文創園區'];
 var REGIONS = [
   ['北部',['台北市','新北市','基隆市','桃園市','新竹市','新竹縣','宜蘭縣']],
   ['中部',['台中市','苗栗縣','彰化縣','南投縣','雲林縣']],
@@ -276,9 +281,10 @@ var REGIONS = [
   ['離島',['澎湖縣','金門縣','連江縣']]
 ];
 var WHENS = [
-  ['','不限'],['week','本週'],['month','30 天內'],['quarter','3 個月內'],
+  ['','不限'],['weekend','這週末'],['week','7 天內'],['month','30 天內'],['quarter','3 個月內'],
   ['ending','即將結束（14 天）'],['upcoming','尚未開展'],['permanent','常設展']
 ];
+var TAGS = ['室內雨天','適合小孩','大眾運輸可達'];   // 免費另有獨立開關，不重複列
 
 var DAY = 86400000;
 var TODAY;
@@ -297,7 +303,7 @@ function precompute(){
   ITEMS.forEach(function(it,i){
     it._i = i;
     it._s = norm([it.title,it.venue,it.city,it.org,it.address,it.desc,it.type,it.venueType,
-                  (it.highlights||[]).join(' ')].join(' '));
+                  it.kw,(it.highlights||[]).join(' ')].join(' '));
     it._left = daysTo(it.end);
     it._st = daysTo(it.start);
   });
@@ -305,7 +311,15 @@ function precompute(){
 precompute();
 
 /* ============================ 狀態 ============================ */
-var S = {q:'', types:{}, venues:{}, cities:{}, when:'', free:false, pick:false, link:false, sort:'smart'};
+var S = {q:'', types:{}, venues:{}, cities:{}, tags:{}, when:'', free:false, pick:false, link:false, sort:'smart'};
+
+// 這週末（今天若已是週末就算到本週日）
+function weekendRange(){
+  var dow = TODAY.getDay(), toSat = (6 - dow + 7) % 7;
+  if(dow === 0) return [new Date(TODAY), new Date(TODAY)];
+  var sat = new Date(TODAY.getTime() + toSat*DAY);
+  return [sat, new Date(sat.getTime() + DAY)];
+}
 var view = [], page = 0, PAGE = 40, activeId = null;
 
 /* ============================ 收藏 ============================ */
@@ -339,9 +353,14 @@ function countOn(o){ var n=0; for(var k in o) if(o[k]) n++; return n; }
 function inWhen(it){
   var w = S.when; if(!w) return true;
   if(w==='permanent') return !!it.permanent;
-  if(it.permanent) return false;
+  // 常設館全年開放，任何時間區間都成立；但「快結束／尚未開展」講的是截止日與開展日，不適用
+  if(it.permanent) return w !== 'upcoming' && w !== 'ending';
   if(w==='upcoming') return it._st !== null && it._st > 0;
   if(w==='ending') return it._left !== null && it._left >= 0 && it._left <= 14;
+  if(w==='weekend'){
+    var r = weekendRange(), s = pd(it.start), e = pd(it.end);
+    return (!s || s <= r[1]) && (!e || e >= r[0]);
+  }
   var span = w==='week' ? 7 : w==='month' ? 30 : 90;
   var startsBy = it._st === null || it._st <= span;      // 期間內已開展或將開展
   var notOver  = it._left === null || it._left >= 0;      // 尚未結束
@@ -358,6 +377,9 @@ function filtered(){
     if(S.free && it.free !== true) return false;
     if(S.pick && it.source !== '精選') return false;
     if(S.link && !it.url) return false;
+    for(var t in S.tags){                       // 多選為交集：全部符合才留下
+      if(S.tags[t] && (it.tags||[]).indexOf(t) < 0) return false;
+    }
     if(!inWhen(it)) return false;
     for(var i=0;i<terms.length;i++) if(it._s.indexOf(terms[i])<0) return false;
     return true;
@@ -417,6 +439,9 @@ function cardHtml(it){
   if(it.free===true) b.push('<span class="badge free">免費</span>');
   if(it.permanent) b.push('<span class="badge perm">常設</span>');
   var lt = leftTag(it); if(lt) b.push(lt);
+  (it.tags||[]).forEach(function(t){
+    if(t !== '免費') b.push('<span class="badge tag">' + esc(t) + '</span>');
+  });
 
   var meta = [];
   meta.push('<span>📍 ' + esc(it.venue || it.address || it.city) + (it.venue && it.city ? '・' + esc(it.city) : '') + '</span>');
@@ -473,7 +498,8 @@ function refresh(keepScroll){
     (view.length !== ITEMS.length ? ' <span style="opacity:.6">／ 全站 ' + ITEMS.length + ' 筆</span>' : '');
   renderList(true);
   drawMarkers();
-  var n = countOn(S.types)+countOn(S.venues)+countOn(S.cities)+(S.when?1:0)+(S.free?1:0)+(S.pick?1:0)+(S.link?1:0);
+  var n = countOn(S.types)+countOn(S.venues)+countOn(S.cities)+countOn(S.tags)+
+          (S.when?1:0)+(S.free?1:0)+(S.pick?1:0)+(S.link?1:0);
   var fc = document.getElementById('fcnt'); fc.textContent = n; fc.hidden = n===0;
 }
 
@@ -772,6 +798,11 @@ function buildFilters(){
     fv.appendChild(mkChip(v, venueN[v], !!S.venues[v], function(b){ toggleSet(S.venues, v, b); }));
   });
 
+  var fg = document.getElementById('fTag'); fg.innerHTML = '';
+  TAGS.forEach(function(t){
+    fg.appendChild(mkChip(t, null, !!S.tags[t], function(b){ toggleSet(S.tags, t, b); }));
+  });
+
   var fw = document.getElementById('fWhen'); fw.innerHTML = '';
   WHENS.forEach(function(w){
     fw.appendChild(mkChip(w[1], null, S.when===w[0], function(b){
@@ -801,7 +832,7 @@ function buildFilters(){
 }
 
 document.getElementById('fClear').onclick = function(){
-  S.types = {}; S.venues = {}; S.cities = {}; S.when = ''; S.free = S.pick = S.link = false; S.q = '';
+  S.types = {}; S.venues = {}; S.cities = {}; S.tags = {}; S.when = ''; S.free = S.pick = S.link = false; S.q = '';
   document.getElementById('q').value = ''; document.getElementById('qclear').hidden = true;
   document.querySelectorAll('#filters .chip').forEach(function(c){ c.classList.remove('on'); });
   document.querySelector('#fWhen .chip').classList.add('on');
