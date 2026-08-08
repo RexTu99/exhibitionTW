@@ -477,6 +477,25 @@ var cardsEl = document.getElementById('cards'), scroller = document.getElementBy
 function renderList(reset){
   if(reset){ page = 0; cardsEl.innerHTML = ''; scroller.scrollTop = 0; }
   var old = document.getElementById('more'); if(old) old.remove();
+  if(!ITEMS.length){
+    // 資料檔完全沒載到 —— 依照開啟方式給對的診斷，不要讓使用者以為是篩選問題
+    var onWeb = location.protocol === 'http:' || location.protocol === 'https:';
+    var tried = '';
+    try{ tried = new URL('data.js', location.href).href; }catch(e){ tried = 'data.js'; }
+    cardsEl.innerHTML = '<div class="empty"><h3>資料檔沒有載入</h3>' + (onWeb
+      ? '<p>網站上找不到 <code>data.js</code>，備用的 <code>data.json</code> 也讀不到。</p>' +
+        '<p style="font-size:12.5px;margin-top:8px">請把 <b>data.js</b> 和 <b>mobile.html</b> ' +
+        '放在<b>同一層</b>一起上傳（venues.json、curated.json 不影響網頁顯示）。</p>' +
+        '<p style="font-size:11.5px;margin-top:8px;word-break:break-all;opacity:.75">剛才嘗試讀取：<br>' + esc(tried) + '</p>'
+      : '<p><code>data.js</code> 沒有和 <code>mobile.html</code> 放在同一個資料夾，' +
+        '或瀏覽器擋住了本機檔案的讀取。</p>' +
+        '<p style="font-size:12.5px;margin-top:10px">用手機看時，請在電腦的專案資料夾執行<br>' +
+        '<code>python3 -m http.server 8000</code><br>再用手機開 http://電腦IP:8000/mobile.html</p>') +
+      '<button class="cta" id="emptyReload">重新載入頁面</button></div>';
+    var er = document.getElementById('emptyReload');
+    if(er) er.onclick = function(){ location.reload(); };
+    return;
+  }
   if(!view.length){
     cardsEl.innerHTML = '<div class="empty"><h3>找不到符合的展演</h3>' +
       '<p>試試放寬時間、清除縣市，或換個關鍵字。</p>' +
@@ -552,7 +571,8 @@ scroller.addEventListener('scroll', function(){
   scroller.addEventListener('touchend', function(){
     if(!armed){ return; }
     ptr.classList.remove('pull');
-    var fire = parseFloat(ptr.style.height || 0) >= TH;
+    // 必須仍在頂端、且指示器真的被拉開，才算數（避免一般點擊誤觸）
+    var fire = scroller.scrollTop <= 0 && parseFloat(ptr.style.height || '0') >= TH;
     ptr.style.height = '0px'; y0 = null; dy = 0; armed = false;
     if(fire) doReload();
   });
@@ -689,7 +709,7 @@ function buildFilterSheet(){
     chip('只看有官網連結', null, S.link) + '</div></div>';
 
   h += '<div style="text-align:center;padding:6px 0 10px;font-size:13px">' +
-       '<a href="index.html">切換到電腦版 →</a></div>';
+       '<a href="desktop.html">切換到電腦版 →</a></div>';
 
   document.getElementById('fBody').innerHTML = h;
   syncApply();
@@ -1012,12 +1032,26 @@ function toast(msg, opt){
 }
 toastEl.onclick = function(){ toastEl.className = ''; };
 
+// 依序嘗試三條路：破快取網址 → 原始檔名 → data.json
+// （iOS Safari 對 file:// 的查詢字串常會拒絕；架在伺服器上時 data.json 是獨立備援）
 function loadData(cb){
-  var s = document.createElement('script');
-  s.src = 'data.js?t=' + Date.now();
-  s.onload = function(){ s.remove(); cb(window.EXPO_DATA || null); };
-  s.onerror = function(){ s.remove(); cb(null); };
-  document.head.appendChild(s);
+  var srcs = ['data.js?t=' + Date.now(), 'data.js'], n = 0;
+  function viaScript(){
+    if(n >= srcs.length){ viaJson(); return; }
+    var s = document.createElement('script');
+    s.src = srcs[n++];
+    s.onload = function(){ s.remove(); cb(window.EXPO_DATA || null); };
+    s.onerror = function(){ s.remove(); viaScript(); };
+    document.head.appendChild(s);
+  }
+  function viaJson(){
+    if(!window.fetch || location.protocol === 'file:'){ cb(null); return; }
+    fetch('data.json?t=' + Date.now())
+      .then(function(r){ return r.ok ? r.json() : null; })
+      .then(function(j){ cb(j && j.items ? j : null); })
+      .catch(function(){ cb(null); });
+  }
+  viaScript();
 }
 var reloading = false;
 function doReload(){
@@ -1026,7 +1060,12 @@ function doReload(){
   reloading = true; btn.classList.add('spin');
   loadData(function(nd){
     reloading = false; btn.classList.remove('spin');
-    if(!nd || !nd.items){ toast('讀不到 data.js，請確認檔案在同一個資料夾', {err:true}); return; }
+    if(!nd || !nd.items){
+      // 背景載入失敗（多半是瀏覽器擋掉本機檔案的重新讀取）→ 退回整頁重新整理，一定會成功
+      toast('無法在背景更新，改用整頁重新整理…', {err:true});
+      setTimeout(function(){ location.reload(); }, 1400);
+      return;
+    }
     D = nd; stampToday(); precompute(); calcDist(); recount(); refresh(); renderPlan();
     if(nd.updated === prev) toast('資料沒有變動（' + esc(nd.updated) + '）');
     else{
@@ -1044,6 +1083,16 @@ paintFavCount();
 paintQuick();
 refresh();
 renderPlan();
+
+// data.js 沒載到時（例如上傳到網站少放了檔案），自動再試一次並改讀 data.json
+if(!ITEMS.length){
+  loadData(function(nd){
+    if(nd && nd.items && nd.items.length){
+      D = nd; precompute(); calcDist(); recount(); refresh(); renderPlan();
+      toast('已改用備用來源載入 ' + nd.items.length + ' 筆資料');
+    }
+  });
+}
 
 var age = (function(){
   var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(D.updated || '');
